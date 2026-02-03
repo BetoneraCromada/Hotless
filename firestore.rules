@@ -1,0 +1,149 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return request.auth.uid == userId;
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasRole(role) {
+      let userData = getUserData();
+      return userData != null && userData.role == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isManager() {
+      return hasRole('manager') || isAdmin();
+    }
+
+    function isReceptionist() {
+      return hasRole('receptionist') || isManager();
+    }
+
+    function isHousekeeper() {
+      return hasRole('housekeeper') || isManager();
+    }
+
+    function isActiveUser() {
+      let userData = getUserData();
+      return userData != null && userData.isActive == true;
+    }
+
+    function canRead() {
+      return isAuthenticated() && isActiveUser();
+    }
+
+    function canWrite() {
+      return isAuthenticated() && isActiveUser() && isReceptionist();
+    }
+
+    function canManage() {
+      return isAuthenticated() && isActiveUser() && isManager();
+    }
+
+    function canAdminister() {
+      return isAuthenticated() && isActiveUser() && isAdmin();
+    }
+
+    // Users collection
+    match /users/{userId} {
+      // Users can read their own data
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+
+      // Only admins can create/update/delete users
+      allow create: if canAdminister();
+      allow update: if canAdminister() || (isOwner(userId) && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isActive']));
+      allow delete: if canAdminister();
+    }
+
+    // Guests collection
+    match /guests/{guestId} {
+      // All authenticated active users can read guests
+      allow read: if canRead();
+
+      // Receptionists and above can create/update guests
+      allow create: if canWrite();
+      allow update: if canWrite();
+
+      // Only managers can delete guests
+      allow delete: if canManage();
+    }
+
+    // Rooms collection
+    match /rooms/{roomId} {
+      // All authenticated active users can read rooms
+      allow read: if canRead();
+
+      // Managers can create/update/delete rooms
+      allow create: if canManage();
+      allow update: if canWrite();  // Receptionists can update room status
+      allow delete: if canManage();
+    }
+
+    // Reservations collection
+    match /reservations/{reservationId} {
+      // All authenticated active users can read reservations
+      allow read: if canRead();
+
+      // Receptionists and above can manage reservations
+      allow create: if canWrite();
+      allow update: if canWrite();
+      allow delete: if canManage();
+    }
+
+    // Inventory collection
+    match /inventory/{itemId} {
+      // All authenticated active users can read inventory
+      allow read: if canRead();
+
+      // Only managers can manage inventory items
+      allow create: if canManage();
+      allow update: if canManage();
+      allow delete: if canManage();
+    }
+
+    // Inventory movements collection
+    match /inventory_movements/{movementId} {
+      // All authenticated active users can read movements
+      allow read: if canRead();
+
+      // Only managers can create movements
+      allow create: if canManage();
+
+      // Movements should not be updated or deleted (audit trail)
+      allow update: if false;
+      allow delete: if canAdminister();
+    }
+
+    // Audit logs collection
+    match /audit_logs/{logId} {
+      // Only admins can read audit logs
+      allow read: if canAdminister();
+
+      // System can create logs (authenticated users)
+      allow create: if isAuthenticated();
+
+      // Logs should never be updated or deleted
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Deny access to any other collection
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
